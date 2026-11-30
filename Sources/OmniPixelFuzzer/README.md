@@ -141,10 +141,11 @@ which is why `FuzzMachine` caps an unoptimized run at two threads.
   cursor means no hour is spent twice.
 - The sample-file target (`sample-mutation`) runs full AV1, HEVC and SVG
   decoders and gets three time shares. If `Samples/` is missing from the
-  checkout the target is absent and `--help` does not list it. Some of its
-  cases are heavy by design — a mutated SVG size scales the raster to the
-  library's pixel cap, a gigabyte and several seconds — which is why the
-  `slow/` kind exists and why the number of shards inside it at once matters.
+  checkout the target is absent and `--help` does not list it. Its cases are
+  the heavy ones — the first long run found a mutated SVG size that scaled the
+  raster to the library's pixel cap, a gigabyte and five seconds per case,
+  which is why SVG now caps document-chosen sizes at 64 MB and why the
+  `slow/` kind exists.
 - A target that accumulates twenty findings in one session is left out for the
   rest of that session, so one systematic bug does not spend the night in
   restart cycles; it is back at the next start.

@@ -28,10 +28,12 @@ let pngData = try edited.encoded(as: .png)
 let jpegData = try edited.encoded(as: .jpeg, options: EncodingOptions(jpegQuality: 90))
 ```
 
-SVG files decode through `Image(data:)` at their intrinsic size like any other format; being vector graphics, they can also be rasterized at any size:
+SVG files decode through `Image(data:)` at their intrinsic size like any other format; being vector graphics, they can also be rasterized at any size. A size the document declares is treated as a hint and capped at 16.7 million pixels (4096×4096) and 16,384 pixels a side, scaled down proportionally beyond that, so a stray or hostile `width` cannot demand a gigabyte; a size you pass in full is honoured up to the library-wide limit. Both caps are an `SVGSizeLimits` value, passed per call or set process-wide through `SVGSizeLimits.default`:
 
 ```swift
 let icon = try Image(svgData: svgFileData, width: 512)  // height follows the aspect ratio
+let banner = try Image(svgData: svgFileData,             // let this document ask for a wide strip
+                       limits: SVGSizeLimits(maxIntrinsicPixelCount: 1 << 24, maxIntrinsicSideLength: 65_536))
 ```
 
 Images can also be built from scratch:

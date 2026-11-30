@@ -72,16 +72,75 @@ import Testing
         let size = try SVGCodec.pixelSize(of: root, requestedWidth: nil, requestedHeight: nil)
         #expect(size.width >= 1)
         #expect(size.height >= 1)
-        #expect(size.width * size.height <= Image.maxPixelCount)
+        #expect(size.width * size.height <= SVGSizeLimits.standard.maxIntrinsicPixelCount)
+        #expect(size.width <= SVGSizeLimits.standard.maxIntrinsicSideLength)
+        #expect(size.height <= SVGSizeLimits.standard.maxIntrinsicSideLength)
     }
 
-    /// The same bound has to hold for caller-supplied sizes.
+    /// A document's own size is a hint, so a corrupted width is scaled down
+    /// to the intrinsic budget with the aspect ratio kept — 64 MB rather
+    /// than the gigabyte the library-wide budget allows. Found by the
+    /// fuzzer: a 3.7 KB sample with its width mutated to 1,021,024 took five
+    /// seconds and a gigabyte per case.
+    @Test func oversizedDocumentsRenderWithinTheIntrinsicBudget() throws {
+        let root = try SVGXMLParser.parse(svg(#"<svg width="1021024" viewBox="0 0 1024 1024"/>"#))
+        let size = try SVGCodec.pixelSize(of: root, requestedWidth: nil, requestedHeight: nil)
+        #expect(size.width == 4096)
+        #expect(size.height == 4096)
+
+        let wide = try SVGXMLParser.parse(svg(#"<svg width="1000000" height="100"/>"#))
+        let wideSize = try SVGCodec.pixelSize(of: wide, requestedWidth: nil, requestedHeight: nil)
+        #expect(wideSize.width == SVGSizeLimits.standard.maxIntrinsicSideLength)
+        #expect(wideSize.height == 2)
+    }
+
+    /// The limits are a parameter, for a renderer that wants more or a
+    /// thumbnailer that wants less, and a process-wide default for the
+    /// `Image(data:)` path, which has nowhere to pass one. Configured values
+    /// still cannot escape the library-wide budget.
+    @Test func intrinsicLimitsAreConfigurable() throws {
+        let banner = try SVGXMLParser.parse(svg(#"<svg width="40000" height="200"/>"#))
+        let wider = SVGSizeLimits(maxIntrinsicPixelCount: 1 << 24, maxIntrinsicSideLength: 65_536)
+        let raised = try SVGCodec.pixelSize(of: banner, requestedWidth: nil, requestedHeight: nil, limits: wider)
+        #expect(raised.width == 40_000)
+        #expect(raised.height == 200)
+
+        let thumbnail = SVGSizeLimits(maxIntrinsicPixelCount: 256 * 256, maxIntrinsicSideLength: 256)
+        let lowered = try SVGCodec.pixelSize(of: banner, requestedWidth: nil, requestedHeight: nil, limits: thumbnail)
+        #expect(lowered.width == 256)
+        #expect(lowered.height == 1)
+
+        let unbounded = SVGSizeLimits(maxIntrinsicPixelCount: Int.max, maxIntrinsicSideLength: Int.max)
+        let huge = try SVGXMLParser.parse(svg(#"<svg width="1e300" height="1e300"/>"#))
+        let capped = try SVGCodec.pixelSize(of: huge, requestedWidth: nil, requestedHeight: nil, limits: unbounded)
+        #expect(capped.width * capped.height <= Image.maxPixelCount)
+
+        // The default is read per decode. Raised rather than lowered here,
+        // since other tests decode small documents concurrently.
+        let before = SVGSizeLimits.default
+        defer { SVGSizeLimits.default = before }
+        SVGSizeLimits.default.maxIntrinsicSideLength = 65_536
+        let image = try Image(data: svg(#"<svg width="20000" height="10"/>"#))
+        #expect(image.width == 20_000)
+        #expect(image.height == 10)
+    }
+
+    /// With one dimension given, the other comes from the document, so the
+    /// intrinsic budget still applies; with both given the caller has asked
+    /// for that size and gets the library-wide budget, as `Image(width:height:)`
+    /// would.
     @Test func requestedSizesRespectThePixelBudget() throws {
         let root = try SVGXMLParser.parse(svg(#"<svg width="10" height="10"/>"#))
-        let size = try SVGCodec.pixelSize(
-            of: root, requestedWidth: Int.max, requestedHeight: 1
-        )
-        #expect(size.width * size.height <= Image.maxPixelCount)
+        let oneSide = try SVGCodec.pixelSize(of: root, requestedWidth: 100_000, requestedHeight: nil)
+        #expect(oneSide.width * oneSide.height <= SVGSizeLimits.standard.maxIntrinsicPixelCount)
+        #expect(oneSide.width == 4096)
+
+        let both = try SVGCodec.pixelSize(of: root, requestedWidth: 8192, requestedHeight: 8192)
+        #expect(both.width == 8192)
+        #expect(both.height == 8192)
+
+        let absurd = try SVGCodec.pixelSize(of: root, requestedWidth: Int.max, requestedHeight: 1)
+        #expect(absurd.width * absurd.height <= Image.maxPixelCount)
     }
 
     // MARK: SVG — recursion and expansion
