@@ -9,11 +9,11 @@ import OmniPixel
 /// decoder is tested on its own. And nothing here shares code with
 /// `PNGCodec`, so a misreading of the spec mirrored in the decoder cannot hide
 /// behind a matching mistake in the fixture.
-enum PNGBuilder {
+public enum PNGBuilder {
 
     // MARK: Container
 
-    static func bigEndian(_ value: Int) -> [UInt8] {
+    public static func bigEndian(_ value: Int) -> [UInt8] {
         [
             UInt8(truncatingIfNeeded: value >> 24),
             UInt8(truncatingIfNeeded: value >> 16),
@@ -30,7 +30,7 @@ enum PNGBuilder {
         return value
     }
 
-    static func crc32(_ bytes: [UInt8]) -> UInt32 {
+    public static func crc32(_ bytes: [UInt8]) -> UInt32 {
         var crc: UInt32 = 0xFFFF_FFFF
         for byte in bytes {
             crc = crcTable[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
@@ -38,7 +38,7 @@ enum PNGBuilder {
         return crc ^ 0xFFFF_FFFF
     }
 
-    static func adler32(_ bytes: [UInt8]) -> UInt32 {
+    public static func adler32(_ bytes: [UInt8]) -> UInt32 {
         var a: UInt32 = 1
         var b: UInt32 = 0
         for byte in bytes {
@@ -49,7 +49,7 @@ enum PNGBuilder {
     }
 
     /// A zlib stream of stored (uncompressed) DEFLATE blocks.
-    static func storedZlib(_ input: [UInt8]) -> [UInt8] {
+    public static func storedZlib(_ input: [UInt8]) -> [UInt8] {
         var output: [UInt8] = [0x78, 0x01]
         var start = 0
         repeat {
@@ -67,16 +67,16 @@ enum PNGBuilder {
         return output
     }
 
-    static func chunk(_ type: String, _ payload: [UInt8]) -> [UInt8] {
+    public static func chunk(_ type: String, _ payload: [UInt8]) -> [UInt8] {
         let typeBytes = Array(type.utf8)
         return bigEndian(payload.count) + typeBytes + payload + bigEndian(Int(crc32(typeBytes + payload)))
     }
 
-    static let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    public static let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
 
     /// Rewrites every chunk's CRC, so a mutation reaches the decoding logic
     /// instead of bouncing off the integrity check.
-    static func repairingCRCs(_ bytes: [UInt8]) -> [UInt8] {
+    public static func repairingCRCs(_ bytes: [UInt8]) -> [UInt8] {
         var bytes = bytes
         var offset = signature.count
         while offset + 12 <= bytes.count {
@@ -94,14 +94,22 @@ enum PNGBuilder {
 
     // MARK: Image description
 
-    struct Layout {
-        var width: Int
-        var height: Int
-        var bitDepth: Int
-        var colorType: Int
-        var interlaced: Bool
+    public struct Layout: Sendable {
+        public var width: Int
+        public var height: Int
+        public var bitDepth: Int
+        public var colorType: Int
+        public var interlaced: Bool
 
-        var channels: Int {
+        public init(width: Int, height: Int, bitDepth: Int, colorType: Int, interlaced: Bool) {
+            self.width = width
+            self.height = height
+            self.bitDepth = bitDepth
+            self.colorType = colorType
+            self.interlaced = interlaced
+        }
+
+        public var channels: Int {
             switch colorType {
             case 0, 3: 1
             case 4: 2
@@ -110,13 +118,13 @@ enum PNGBuilder {
             }
         }
 
-        var bitsPerPixel: Int { bitDepth * channels }
-        var maxSample: Int { (1 << bitDepth) - 1 }
-        var paletteEntryCount: Int { min(256, 1 << bitDepth) }
+        public var bitsPerPixel: Int { bitDepth * channels }
+        public var maxSample: Int { (1 << bitDepth) - 1 }
+        public var paletteEntryCount: Int { min(256, 1 << bitDepth) }
     }
 
     /// Every colour type paired with the bit depths the spec allows it.
-    static let validCombinations: [(colorType: Int, bitDepth: Int)] = [
+    public static let validCombinations: [(colorType: Int, bitDepth: Int)] = [
         (0, 1), (0, 2), (0, 4), (0, 8), (0, 16),
         (2, 8), (2, 16),
         (3, 1), (3, 2), (3, 4), (3, 8),
@@ -124,7 +132,7 @@ enum PNGBuilder {
         (6, 8), (6, 16),
     ]
 
-    static func palette(entryCount: Int) -> [RGBA] {
+    public static func palette(entryCount: Int) -> [RGBA] {
         (0..<entryCount).map { index in
             RGBA(
                 red: UInt8((index * 37) % 256),
@@ -135,7 +143,7 @@ enum PNGBuilder {
     }
 
     /// A deterministic sample value in `0...maxSample`.
-    static func sample(x: Int, y: Int, channel: Int, maxSample: Int) -> Int {
+    public static func sample(x: Int, y: Int, channel: Int, maxSample: Int) -> Int {
         let mixed = (x * 7 + y * 13 + channel * 29 + x * y * 3) & 0xFFFF
         return mixed % (maxSample + 1)
     }
@@ -151,7 +159,7 @@ enum PNGBuilder {
 
     /// The image a file of these samples must decode to, derived from the spec
     /// and not from the decoder.
-    static func expectedImage(_ layout: Layout) -> Image {
+    public static func expectedImage(_ layout: Layout) -> Image {
         let colors = palette(entryCount: layout.paletteEntryCount)
         var image = Image(width: layout.width, height: layout.height)
         for y in 0..<layout.height {
@@ -241,7 +249,7 @@ enum PNGBuilder {
 
     /// The filtered byte stream for a layout. `filterType` of nil cycles all
     /// five across the rows, so one file exercises every predictor.
-    static func rawStream(_ layout: Layout, filterType: Int?) -> [UInt8] {
+    public static func rawStream(_ layout: Layout, filterType: Int?) -> [UInt8] {
         let distance = max(1, layout.bitsPerPixel / 8)
         let passes = layout.interlaced ? adam7 : [(xStart: 0, yStart: 0, xStep: 1, yStep: 1)]
 
@@ -281,7 +289,7 @@ enum PNGBuilder {
     /// Wraps an arbitrary raw stream in a well-formed container: correct CRCs
     /// and a matching Adler-32, so nothing rejects the file before the
     /// unfiltering and pixel conversion run.
-    static func file(_ layout: Layout, raw: [UInt8]) -> [UInt8] {
+    public static func file(_ layout: Layout, raw: [UInt8]) -> [UInt8] {
         var bytes = signature
         var header = bigEndian(layout.width) + bigEndian(layout.height)
         header += [
@@ -300,7 +308,7 @@ enum PNGBuilder {
     }
 
     /// A complete, valid file for a layout.
-    static func file(_ layout: Layout, filterType: Int?) -> [UInt8] {
+    public static func file(_ layout: Layout, filterType: Int?) -> [UInt8] {
         file(layout, raw: rawStream(layout, filterType: filterType))
     }
 }

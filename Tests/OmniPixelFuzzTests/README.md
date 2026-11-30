@@ -13,19 +13,33 @@ Two kinds of test live here, and they answer different questions:
   matching mistake in the fixture. Runs by default: deterministic, under a
   second.
 
-- **`FuzzDecoders` / `FuzzPNGStructure`** — does the decoder *survive* bad
-  input? Corrupted files are fed to every decoder. The library's contract is to
-  reject bad data by throwing, so a trap — an array bounds check, an arithmetic
-  overflow, a failed precondition — aborts the whole process and shows up as a
-  crashed run rather than a failed expectation. That matters because much of the
-  decoding hot path works through raw pointers, where the compiler cannot check
-  the arithmetic. Skipped by default.
+- **`FuzzDecoders`** — does the decoder *survive* bad input? Corrupted files
+  are fed to every decoder. The library's contract is to reject bad data by
+  throwing, so a trap — an array bounds check, an arithmetic overflow, a failed
+  precondition — aborts the whole process and shows up as a crashed run rather
+  than a failed expectation. That matters because much of the decoding hot path
+  works through raw pointers, where the compiler cannot check the arithmetic.
+  Skipped by default.
+
+The input generators, the mutations, the corpus and the on-disk case records
+live in the `OmniPixelFuzzing` module (`Sources/OmniPixelFuzzing`), shared with
+the **OmniPixelFuzzer** executable — the tool for sessions measured in hours
+rather than seconds, which keeps its place between runs and survives the bugs
+it finds. See `Sources/OmniPixelFuzzer/README.md`. What is in this directory
+is the Swift Testing side: when the suites run, how much they do, and how a
+verdict becomes an expectation.
+
+One parameterized test runs every `FuzzTarget` — a mutation target per format
+the library encodes, the sample files for the formats it only decodes,
+arbitrary bytes, and three PNG targets that keep the container well-formed
+and corrupt what is inside it — split into one shard per core.
 
 ## Running the fuzz suites
 
 ```sh
 swift test --filter Fuzz                        # a few seconds per case
-OMNIPIXEL_FUZZ_ITERATIONS=200000 swift test --filter Fuzz    # a long session
+OMNIPIXEL_FUZZ_ITERATIONS=200000 swift test --filter Fuzz    # a longer session
+swift run -c release OmniPixelFuzzer --hours 6               # a long one
 ```
 
 In Xcode, add a test plan that sets `OMNIPIXEL_FUZZ=1` in its environment;
@@ -39,6 +53,9 @@ plan can also include or exclude them as a group.
 | `OMNIPIXEL_FUZZ_ITERATIONS` | Cases per test (default 5000), split across one shard per CPU core. |
 | `OMNIPIXEL_FUZZ_SEED` | Base seed; replays a reported failure exactly. |
 | `OMNIPIXEL_FUZZ_MINUTES` | Time limit per test. Defaults to `max(30, iterations / 100)`, so raising the budget does not fail the run. |
+| `OMNIPIXEL_FUZZ_SHARDS` | Parallel shards per test. Defaults to one per core (two in debug builds). |
+| `OMNIPIXEL_FUZZ_RECORD` | Where the case records go (see below). Defaults to `.build/fuzz/`; `0` turns recording off. |
+| `OMNIPIXEL_FUZZ_REPLAY` | A recorded case file, or a directory of them, for the `FuzzReplay` suite to decode. |
 
 ## Reproducing a failure
 
@@ -46,18 +63,61 @@ Every case derives its own seed from the base seed and its index, and a failure
 message reports that seed. Setting `OMNIPIXEL_FUZZ_SEED` to it replays the run.
 
 A crash gives no message, because the process is gone. The same goes for a
-decoder that loops instead of rejecting: the suite time limit will fail the test,
-but it cannot say which case did it. Either way, run the suites sequentially so
-the last test case to start is the culprit — and since each case is one shard,
-that also narrows the search to every Nth iteration:
+decoder that loops instead of rejecting, or one that allocates until the system
+kills the process: the suite time limit cannot name the case, and a dead process
+cannot print one. So every shard writes each input to disk *before* decoding it,
+and removes the file only once it has finished all of its cases. Each run gets
+its own directory:
 
-```sh
-OMNIPIXEL_FUZZ=1 swift test --filter Fuzz --no-parallel
+```
+.build/fuzz/run-2026-11-30T14-05-33-12345/
+    in-flight/   one file per shard still mid-decode — empty after a clean run
+    slowest/     the slowest decode of each shard
+    memory/      the decode during which the process's peak memory grew the most
 ```
 
-then narrow with `--filter` on the individual test name. Writing the candidate
-bytes to a file just before each decode is the quickest way to capture the exact
-input.
+After a run died, `in-flight/` holds the suspects: at most one per shard, and
+the file with the oldest modification time (`ls -lt`) is the shard that stopped
+making progress while the others carried on. Feed the whole directory, or a
+single file, back to the decoder:
+
+```sh
+OMNIPIXEL_FUZZ_REPLAY=.build/fuzz/run-*/in-flight swift test --filter FuzzReplay
+```
+
+`FuzzReplay` runs one test case per file, with no time limit, so the one that
+never returns is named in the output and can be paused under the debugger or
+profiled in Instruments. The replay reports how long each decode took and
+whether it was accepted, and `#expect`s the usual contract. It only needs the
+file: unlike a seed, the recorded bytes stay valid after the corpus or an
+encoder changes.
+
+A record is a few header lines, a blank line, then the input verbatim —
+`head` shows the header:
+
+```
+OmniPixel fuzz case
+label: png mutation
+shard: 3
+replay: OMNIPIXEL_FUZZ_REPLAY=<this file> swift test --filter FuzzReplay
+seed: 9871234
+bytes: 2847
+```
+
+The `slowest/` and `memory/` records survive clean runs too, as hints for cases
+that do return but should not cost what they cost — a decoder that is merely
+quadratic rather than stuck. Peak memory is a process-wide figure, sampled only
+after decodes slower than a millisecond, so with concurrent shards the growth
+can be credited to a neighbour; treat it as a lead to replay, not a verdict.
+Directories of runs that finished cleanly are pruned the next time the suites
+start; directories with anything still in flight are kept until you delete them.
+
+Recording is a `memcpy` into a memory-mapped file, a few hundred nanoseconds
+with no system call — a `pwrite` per case serializes across threads and costs
+more than the decode once many shards run. The in-flight file is therefore
+preallocated and its tail past the `bytes:` count is stale; the `slowest/`,
+`memory/` and replayed copies are exact. `OMNIPIXEL_FUZZ_RECORD=0` turns
+recording off; a path sends the records somewhere other than `.build/fuzz/`.
 
 ## Worth knowing
 
@@ -88,16 +148,17 @@ input.
   loop will log the issue and then keep the run wedged; a job timeout is what
   actually stops it. The limit scales with the budget precisely so that a long
   deliberate run does not trip it — if you see it fire, check the iteration
-  count before suspecting the library.
+  count before suspecting the library, then look in `in-flight/`.
 
-- There is deliberately no per-case timer either. A decoder stuck in a loop
-  never returns, so nothing measured *after* a decode can report it, and a
-  wall-clock check would fire spuriously whenever the machine is busy — which is
-  exactly when a long fuzz session runs.
+- There is deliberately no per-case timer that *fails* a case. A decoder stuck
+  in a loop never returns, so nothing measured after a decode can report it,
+  and a wall-clock threshold would fire spuriously whenever the machine is
+  busy — which is exactly when a long fuzz session runs. The `slowest/` record
+  is the compromise: it measures after the fact and only reports, never fails.
 
 - Cost per case varies enormously by format. Decoding a mutated BMP is
   microseconds; a mutated AVIF or HEIC runs a full AV1 or HEVC decoder, which is
-  why `mutatedSampleFilesNeverCrash` takes a tenth of the budget. Keep input
+  why the `sample-mutation` target gets a tenth of the budget. Keep input
   *generation* out of the loop: seeds are encoded once and reused, since
   encoding a PNG costs far more than decoding the corrupted result.
 

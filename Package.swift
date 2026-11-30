@@ -21,6 +21,12 @@ let package = Package(
             name: "OmniPixelViewer",
             targets: ["OmniPixelViewer"]
         ),
+        // Long-running robustness testing against a release build; see
+        // Sources/OmniPixelFuzzer/README.md.
+        .executable(
+            name: "OmniPixelFuzzer",
+            targets: ["OmniPixelFuzzer"]
+        ),
     ],
     targets: [
         // Targets are the basic building blocks of a package, defining a module or a test suite.
@@ -45,11 +51,32 @@ let package = Package(
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],
         ),
+        // What the fuzz test suites and the fuzzer executable share: the input
+        // generators, the mutations, the corpus and the on-disk case records.
+        // Not a product; a test target cannot be imported by an executable,
+        // so this is where that code has to live.
+        .target(
+            name: "OmniPixelFuzzing",
+            dependencies: ["OmniPixel"],
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ],
+        ),
+        // Unattended fuzzing that keeps its place between sessions. Run it
+        // with `swift run -c release OmniPixelFuzzer`.
+        .executableTarget(
+            name: "OmniPixelFuzzer",
+            dependencies: ["OmniPixel", "OmniPixelFuzzing"],
+            exclude: ["README.md"],
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ],
+        ),
         // Randomized robustness testing. Its suites are skipped unless
         // selected, so the everyday suite stays fast; see the target's README.
         .testTarget(
             name: "OmniPixelFuzzTests",
-            dependencies: ["OmniPixel"],
+            dependencies: ["OmniPixel", "OmniPixelFuzzing"],
             exclude: ["README.md"],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),

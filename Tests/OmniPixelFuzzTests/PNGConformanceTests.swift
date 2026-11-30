@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import OmniPixel
+import OmniPixelFuzzing
 
 /// Exhaustive PNG decode conformance: every colour type paired with every bit
 /// depth the spec allows it, all five row filters, both interlace modes, and

@@ -111,6 +111,16 @@ swift run OmniPixelViewer
 
 On non-Apple platforms the executable builds but just prints a note — the viewer's interface is SwiftUI.
 
+## Fuzzing
+
+Every decoder is held to one contract under hostile input: produce a consistent image or throw an `ImageError`, never trap or hang. `swift test --filter Fuzz` checks that for a few seconds per format; **OmniPixelFuzzer** does it for as long as the machine is idle, resuming where it left off and filing anything that crashes or hangs under `.fuzz/findings/` while it carries on:
+
+```sh
+swift run -c release OmniPixelFuzzer --hours 6
+```
+
+See `Sources/OmniPixelFuzzer/README.md`.
+
 ## What's missing
 
 Known gaps, all reported as explicit `unsupportedFeature` errors where they apply:
