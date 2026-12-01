@@ -170,15 +170,33 @@ final class Supervisor {
             if let stale = watch.stalledFile(workerPID: pid) {
                 log("a shard has been on one case for over \(Int(options.stallSeconds))s "
                     + "(\(stale.file.lastPathComponent)); killing the worker to replay it on its own")
+                noteDeath(of: pid, reason: "killed after \(stale.file.lastPathComponent) stalled")
                 kill(pid, SIGKILL)
                 process.waitUntilExit()
                 return .stalled(file: stale.file, header: stale.header)
             }
         }
         switch process.terminationReason {
-        case .exit: return .finished(process.terminationStatus)
-        default: return .died(process.terminationStatus)
+        case .exit:
+            return .finished(process.terminationStatus)
+        default:
+            noteDeath(of: pid, reason: "died with \(Signals.name(process.terminationStatus))")
+            return .died(process.terminationStatus)
         }
+    }
+
+    /// The file whose presence tells the next triage that this supervisor saw
+    /// the worker die. Leftovers in a run *without* it mean the whole tree was
+    /// ended from outside — Xcode's Stop, `kill -9`, a lost power supply —
+    /// which is not evidence against any case.
+    static let deathMarker = "death.txt"
+
+    private func noteDeath(of pid: pid_t, reason: String) {
+        let runs = (try? FileManager.default.contentsOfDirectory(atPath: options.runsDirectory.path)) ?? []
+        guard let run = runs.first(where: { $0.hasPrefix("run-") && $0.hasSuffix("-\(pid)") }) else { return }
+        let marker = options.runsDirectory.appendingPathComponent(run, isDirectory: true)
+            .appendingPathComponent(Self.deathMarker)
+        try? Data("\(Date())\n\(reason)\n".utf8).write(to: marker)
     }
 
     /// Watches the worker's in-flight files. A file whose header has not
@@ -247,7 +265,19 @@ final class Supervisor {
             FuzzRunDirectory.pruneCleanRuns(under: options.runsDirectory)
             return false
         }
-        log("\(suspects.count) case(s) were in flight when a worker died; replaying each in its own process")
+        // Each suspect's run directory is two levels up (run/in-flight/file).
+        func observed(_ file: URL) -> Bool {
+            let marker = file.deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent(Self.deathMarker)
+            return FileManager.default.fileExists(atPath: marker.path)
+        }
+        let deathObserved = suspects.contains(where: observed)
+        if deathObserved {
+            log("\(suspects.count) case(s) were in flight when a worker died; replaying each in its own process")
+        } else {
+            log("\(suspects.count) case(s) were in flight when an earlier session was ended from outside "
+                + "(Xcode's Stop, kill -9, or a crash of the supervisor itself); replaying each to be sure")
+        }
         var state = try FuzzerState.loadOrCreate(at: options.stateURL, seed: nil)
         defer {
             try? state.save(to: options.stateURL)
@@ -331,7 +361,7 @@ final class Supervisor {
             try? FileManager.default.removeItem(at: file)
         }
 
-        if !culpritFound {
+        if !culpritFound, deathObserved {
             let stamp = Int(Date().timeIntervalSince1970)
             for suspect in cleared {
                 findings.file(.unconfirmed, record: suspect.data, named: "\(stamp)-\(suspect.name)",
@@ -344,6 +374,10 @@ final class Supervisor {
             } else {
                 unexplainedQuickDeaths = 0
             }
+        } else if !culpritFound {
+            // Nothing died on its own, so there is nothing to attribute;
+            // the cases were simply interrupted.
+            log("  all \(cleared.count) replayed fine; discarded")
         }
         for suspect in cleared {
             try? FileManager.default.removeItem(at: suspect.file)

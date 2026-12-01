@@ -64,7 +64,13 @@ seed and an iteration number, which is what makes everything else possible:
 
 Progress goes to the terminal and to `fuzzer.log` in the state directory. One
 Ctrl-C stops after the cases in flight (the cursor and totals are saved); a
-second forces it.
+second forces it. Xcode's Stop button sends SIGKILL instead, which cannot be
+handled: the supervisor vanishes, the worker notices within a second that it
+has been orphaned and stops cleanly, and at most the last few seconds of
+cursor progress are lost. Should the worker be killed as well, the next start
+tells an outside kill from a crash — the supervisor marks the deaths it
+actually sees — and discards the interrupted cases after replaying them,
+rather than filing them as unconfirmed.
 
 ## Reproducing a finding
 

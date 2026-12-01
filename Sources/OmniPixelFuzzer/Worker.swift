@@ -289,13 +289,30 @@ final class Worker {
             thread.start()
         }
 
-        let reporter = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "OmniPixelFuzzer.report"))
+        let timers = DispatchQueue(label: "OmniPixelFuzzer.timers")
+        let reporter = DispatchSource.makeTimerSource(queue: timers)
         reporter.schedule(deadline: .now() + options.reportSeconds, repeating: options.reportSeconds)
         reporter.setEventHandler { log(dispenser.progressLine()) }
         reporter.resume()
 
+        // A worker outlives its supervisor only by accident — Xcode's Stop
+        // button sends the supervisor SIGKILL, which it cannot forward — and
+        // an orphan would fuzz on with no deadline and nobody to triage for
+        // it. Being re-parented is the signal; stopping is the same clean
+        // stop a signal would cause.
+        let parent = getppid()
+        let orphanWatch = DispatchSource.makeTimerSource(queue: timers)
+        orphanWatch.schedule(deadline: .now() + 1, repeating: 1)
+        orphanWatch.setEventHandler {
+            if getppid() != parent, stop.raise() == 1 {
+                log("the supervisor is gone; stopping after the cases in flight")
+            }
+        }
+        orphanWatch.resume()
+
         group.wait()
         reporter.cancel()
+        orphanWatch.cancel()
         dispenser.save()
         log("worker done: \(dispenser.progressLine())")
         return 0
