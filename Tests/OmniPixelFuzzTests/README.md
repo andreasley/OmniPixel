@@ -103,8 +103,11 @@ OMNIPIXEL_FUZZ_REPLAY=.build/fuzz/run-*/in-flight swift test --filter FuzzReplay
 never returns is named in the output and can be paused under the debugger or
 profiled in Instruments. The replay reports how long each decode took and
 whether it was accepted, and `#expect`s the usual contract. It only needs the
-file: unlike a seed, the recorded bytes stay valid after the corpus or an
-encoder changes.
+file: unlike a seed, the recorded bytes stay valid after the corpus, an
+encoder or the set of mutations changes. (The mutation set last changed in
+December 2026, when boundary integers and boundary number spellings were
+added — the shapes behind that month's LEB128 and `Int(Double)` findings —
+so seeds reported before then no longer replay the same input.)
 
 A record is a few header lines, a blank line, then the input verbatim —
 `head` shows the header:

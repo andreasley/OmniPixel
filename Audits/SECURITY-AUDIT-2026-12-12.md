@@ -276,7 +276,18 @@ What this round found, the fuzzer had not, and the reasons are instructive:
 2. **Specific byte patterns in length fields.** Eight `0xFF` bytes in a row
    at one exact position is an improbable mutation. A length-field-aware
    mutator that substitutes maximal LEB128/`ue(v)`/32-bit values where it
-   recognizes them would reach this class directly.
+   recognizes them would reach this class directly. *Done the same day:*
+   `FuzzMutation` gained two kinds. `interestingValue` writes an integer
+   from the edges of the 8-, 16-, 32- and 64-bit ranges, optionally nudged
+   by one, in a random width and byte order, or an eight- or nine-byte
+   maximal LEB128 run — the exact shape of the OBU finding. `numericText`
+   replaces a run of ASCII digits with a boundary spelling such as `1e30`,
+   `1e309`, `NaN` or `9223372036854775808` — the shape of the vector-scene
+   finding — which reaches SVG attributes, XML character references and
+   Netpbm headers. Mutation targets now draw from nine kinds instead of
+   seven, so seeds reported before this change replay a different input;
+   recorded case files are unaffected. A nine-minute release session with
+   the new kinds, 1.2 billion cases over the 13 targets, found nothing.
 3. **Caller arguments.** The fuzzer drives `Image(data:)` only. The public
    surface — `svgData:width:height:`, `SVGVectorScene(data:precision:)`,
    `scaled(by:)`, `resized(toWidth:height:)`, `cropped(to:)` — has its own
