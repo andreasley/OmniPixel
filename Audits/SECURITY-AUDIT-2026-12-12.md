@@ -34,8 +34,8 @@ that shape would have crashed any app using the decoder.
 | --- | --- | --- |
 | Traps reachable from file or document content | 4 | fixed |
 | Traps reachable from caller arguments | 2 | fixed |
-| Memory amplification | 2 | fixed |
-| Memory or CPU amplification, design-level | 2 | open, see below |
+| Memory or CPU amplification | 3 | fixed |
+| Memory amplification, design-level | 1 | open, see below |
 
 The August observation about build flags still applies: all of this is
 contained to a trap only because the package builds without `-Ounchecked`.
@@ -208,16 +208,26 @@ and decoded on demand inside the concurrent loop and written straight into
 the output, so the working set is the output image plus the tiles in flight,
 and total tile area is under four times the output area.
 
+**JPEG decode time grew with scans × blocks while file size grew only with
+scans.** Every progressive scan walks the whole block grid of its
+components — a refinement scan checks all 63 band coefficients of every
+block even inside an EOB run, as the format requires — and an EOB run
+covers 32767 blocks in two bytes, so a scan over a 16-megapixel frame fits
+in about 40 bytes. Measured in a debug build: 20 refinement scans over a
+4096×4096 single-component frame took 26 s, so the 42 KB file with 200
+scans ran for minutes and the 125 KB file with 2000 scans would have run
+for the better part of an hour. The marker loop now rejects a file with
+more than 100 scans, which is libjpeg's own `MAX_SCANS` encoder limit (its
+default progressive script uses ten) and the ceiling ImageMagick applies on
+decode. The residual worst case — 100 scans over a budget-sized frame — is
+about ten times a legitimate decode of that frame, which is the ordinary
+"bounded is not small" position rather than an amplification.
+
 ### Left open
 
-Two findings are CPU or memory amplification whose fix is a design change
-rather than a bounds check, and were not made in this round:
+One finding is memory amplification whose fix is a representation change,
+and was not made in this round:
 
-- **JPEG progressive scan count.** There is no limit on the number of SOS
-  segments, and a progressive AC scan can visit a component's entire block
-  grid in a handful of bytes through EOB runs. Cost is roughly quadratic in
-  file size. A scan-count limit or a cumulative block-visit budget would
-  bound it.
 - **HEVC transform block records.** Every transform unit, including those
   with no coded residual, is kept as a struct in `picture.transformBlocks`;
   at the pixel budget with 4×4 units that is on the order of 25 million

@@ -75,6 +75,12 @@ enum JPEGCodec: ImageCodec {
 
     // MARK: Decoding
 
+    /// The most scans a file may contain. libjpeg's scan scripts are limited
+    /// to 100 (MAX_SCANS), and its default progressive script uses ten, so
+    /// no encoder output comes near this; it exists to bound decode time,
+    /// which grows with scans × blocks.
+    static let maximumScanCount = 100
+
     static func decode(_ data: Data) throws -> Image {
         let bytes = [UInt8](data)
         var reader = ByteReader(bytes)
@@ -87,7 +93,7 @@ enum JPEGCodec: ImageCodec {
         var dcTables = [JPEGHuffmanTable?](repeating: nil, count: 4)
         var acTables = [JPEGHuffmanTable?](repeating: nil, count: 4)
         var restartInterval = 0
-        var decodedAnyScan = false
+        var scanCount = 0
 
         markerLoop: while true {
             guard try reader.readByte() == 0xFF else {
@@ -119,6 +125,17 @@ enum JPEGCodec: ImageCodec {
                 guard var currentFrame = frame else {
                     throw ImageError.invalidData(reason: "JPEG scan before frame header")
                 }
+                // Every progressive scan walks the whole block grid of its
+                // components, and an EOB run covers 32767 blocks in two
+                // bytes, so decode time is scans × blocks while file size is
+                // only scans: twenty refinement scans over a 16-megapixel
+                // frame cost ~26 s, and nothing in the format stops a file
+                // from carrying thousands. libjpeg cannot write more than
+                // 100 scans (its MAX_SCANS), so that is the ceiling here.
+                scanCount += 1
+                guard scanCount <= maximumScanCount else {
+                    throw ImageError.invalidData(reason: "JPEG has more than \(maximumScanCount) scans")
+                }
                 let scan = try parseScanHeader(&reader, frame: &currentFrame)
                 let nextOffset = try decodeScan(
                     bytes: bytes,
@@ -130,7 +147,6 @@ enum JPEGCodec: ImageCodec {
                     restartInterval: restartInterval
                 )
                 frame = currentFrame
-                decodedAnyScan = true
                 try reader.seek(to: nextOffset)
             case 0xD9:  // EOI
                 break markerLoop
@@ -145,7 +161,7 @@ enum JPEGCodec: ImageCodec {
             }
         }
 
-        guard let frame, decodedAnyScan else {
+        guard let frame, scanCount > 0 else {
             throw ImageError.invalidData(reason: "JPEG contains no image data")
         }
         return try render(frame: frame, quantizationTables: quantizationTables)

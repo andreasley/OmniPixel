@@ -251,6 +251,47 @@ import Testing
         #expect(decoded.height == 16)
     }
 
+    /// Each progressive scan walks every block of its components, and an
+    /// EOB run covers 32767 blocks in two bytes, so decode time is scans ×
+    /// blocks while file size grows only with scans. A 42 KB file with 200
+    /// refinement scans over a 16-megapixel frame ran for minutes. Scans are
+    /// now capped at libjpeg's own encoder limit of 100.
+    @Test func progressiveScanCountIsBounded() throws {
+        let allowed = Self.progressiveJPEG(side: 64, refinementScans: JPEGCodec.maximumScanCount - 2)
+        let image = try Image(data: allowed)
+        #expect(image.width == 64 && image.height == 64)
+        let excessive = Self.progressiveJPEG(side: 64, refinementScans: JPEGCodec.maximumScanCount - 1)
+        #expect(throws: ImageError.self) { try Image(data: excessive) }
+    }
+
+    /// A single-component progressive JPEG: a DC first scan, an AC first
+    /// scan at Al = 1, then `refinementScans` AC refinement scans. Every
+    /// entropy-coded byte is zero: the DC table maps code `0` to a zero
+    /// difference and the AC table maps it to EOBRUN with a 14-bit suffix,
+    /// so each scan is a handful of bytes however many blocks it covers.
+    private static func progressiveJPEG(side: Int, refinementScans: Int) -> Data {
+        func segment(_ marker: UInt8, _ payload: [UInt8]) -> [UInt8] {
+            let length = payload.count + 2
+            return [0xFF, marker, UInt8(length >> 8), UInt8(length & 0xFF)] + payload
+        }
+        let sideBytes = [UInt8(side >> 8), UInt8(side & 0xFF)]
+        let blocks = (side / 8) * (side / 8)
+        let bits: [UInt8] = [1] + [UInt8](repeating: 0, count: 15)
+        var file: [UInt8] = [0xFF, 0xD8]
+        file += segment(0xDB, [0] + [UInt8](repeating: 1, count: 64))
+        file += segment(0xC2, [8] + sideBytes + sideBytes + [1, 1, 0x11, 0])
+        file += segment(0xC4, [0x00] + bits + [0x00])
+        file += segment(0xC4, [0x10] + bits + [0xE0])
+        file += segment(0xDA, [1, 1, 0x00, 0, 0, 0x00]) + [UInt8](repeating: 0, count: blocks / 8 + 1)
+        let acData = [UInt8](repeating: 0, count: blocks / 16383 * 2 + 4)
+        file += segment(0xDA, [1, 1, 0x00, 1, 63, 0x01]) + acData
+        for _ in 0..<refinementScans {
+            file += segment(0xDA, [1, 1, 0x00, 1, 63, 0x10]) + acData
+        }
+        file += [0xFF, 0xD9]
+        return Data(file)
+    }
+
     // MARK: DEFLATE
 
     /// DEFLATE expands by up to about 1000:1, so the output window needs a
