@@ -455,4 +455,59 @@ import Testing
         #expect(try image.scaled(by: 3).width == 3)
         #expect(try image.resized(toWidth: 2, height: 5).height == 5)
     }
+
+    // MARK: HEIF grids
+
+    /// A grid item used to reference one tile tens of thousands of times,
+    /// and every tile was built and decoded before any geometry was checked.
+    /// The layout is now bounded by the output size up front: a tile has to
+    /// contribute at least one pixel, so a 256×256 grid for a 1×1 image is
+    /// rejected after reading its eight-byte payload.
+    @Test func gridLayoutsWithMoreTilesThanPixelsAreRejected() {
+        // Version 0, 16-bit fields, rows − 1 = 255, columns − 1 = 255, 1×1.
+        let payload: [UInt8] = [0, 0, 255, 255, 0, 1, 0, 1]
+        #expect(throws: ImageError.self) { try HEIFGrid.parseLayout(payload, format: "test") }
+        // The same layout for an output that can hold it is fine.
+        let large: [UInt8] = [0, 0, 255, 255, 1, 0, 1, 0]
+        let layout = try? HEIFGrid.parseLayout(large, format: "test")
+        #expect(layout?.tileCount == 65536)
+    }
+
+    /// Oversized tiles are caught after the first one, before the rest are
+    /// decoded: the last column and row may overhang the output by less
+    /// than a tile, so the total tile area stays within four times the
+    /// output area.
+    @Test func gridTilesAreValidatedAfterTheFirstDecode() throws {
+        // 2×2 tiles for a 4×4 output, but each tile is 8×8.
+        let layout = try HEIFGrid.parseLayout([0, 0, 1, 1, 0, 4, 0, 4], format: "test")
+        nonisolated(unsafe) var decodes = 0
+        #expect(throws: ImageError.self) {
+            try HEIFGrid.assemble(layout, format: "test") { _ in
+                decodes += 1
+                return Image(width: 8, height: 8)
+            }
+        }
+        #expect(decodes == 1)
+    }
+
+    /// The composite itself: a 3×3 output from 2×2 tiles, each a solid
+    /// colour, with the overhanging column and row cropped.
+    @Test func gridTilesCompositeInRowMajorOrder() throws {
+        let layout = try HEIFGrid.parseLayout([0, 0, 1, 1, 0, 3, 0, 3], format: "test")
+        let colors: [RGBA] = [.black, .white, RGBA(red: 255, green: 0, blue: 0), RGBA(red: 0, green: 0, blue: 255)]
+        let image = try HEIFGrid.assemble(layout, format: "test") { index in
+            Image(width: 2, height: 2, fill: colors[index])
+        }
+        #expect(image.width == 3 && image.height == 3)
+        #expect(image[0, 0] == colors[0] && image[1, 1] == colors[0])
+        #expect(image[2, 0] == colors[1] && image[2, 1] == colors[1])
+        #expect(image[0, 2] == colors[2] && image[1, 2] == colors[2])
+        #expect(image[2, 2] == colors[3])
+        // A tile of a different size is reported, not silently placed.
+        #expect(throws: ImageError.self) {
+            try HEIFGrid.assemble(layout, format: "test") { index in
+                Image(width: 2, height: index == 3 ? 1 : 2)
+            }
+        }
+    }
 }

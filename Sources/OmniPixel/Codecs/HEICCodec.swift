@@ -85,70 +85,23 @@ enum HEICCodec: ImageCodec {
     /// and output size, and `dimg` references list the coded tiles in
     /// row-major order (ISO 23008-12 section 6.6.2.3).
     private static func decodeGrid(container: HEIFContainer, gridID: Int) throws -> Image {
-        guard let payload = try container.itemData(for: gridID), payload.count >= 8 else {
+        guard let payload = try container.itemData(for: gridID) else {
             throw ImageError.invalidData(reason: "Corrupt HEIC grid configuration")
         }
-        let rows = Int(payload[2]) + 1
-        let columns = Int(payload[3]) + 1
-        let fieldSize = payload[1] & 1 == 1 ? 4 : 2
-        guard payload.count >= 4 + 2 * fieldSize else {
-            throw ImageError.invalidData(reason: "Corrupt HEIC grid configuration")
-        }
-        func dimension(at offset: Int) -> Int {
-            var value = 0
-            for i in 0..<fieldSize {
-                value = value << 8 | Int(payload[offset + i])
-            }
-            return value
-        }
-        let outputWidth = dimension(at: 4)
-        let outputHeight = dimension(at: 4 + fieldSize)
-        let (pixelCount, overflow) = outputWidth.multipliedReportingOverflow(by: outputHeight)
-        guard outputWidth > 0, outputHeight > 0, !overflow, pixelCount <= Image.maxPixelCount else {
-            throw ImageError.invalidData(reason: "Invalid HEIC grid dimensions")
-        }
-
+        let layout = try HEIFGrid.parseLayout(payload, format: "HEIC")
         let tileIDs = container.linkedItems(ofType: "dimg", from: gridID)
-        guard tileIDs.count == rows * columns else {
-            throw ImageError.invalidData(reason: "HEIC grid expects \(rows * columns) tiles but references \(tileIDs.count)")
+        guard tileIDs.count == layout.tileCount else {
+            throw ImageError.invalidData(reason: "HEIC grid expects \(layout.tileCount) tiles but references \(tileIDs.count)")
         }
 
-        // Tiles are independent HEVC pictures; decode them concurrently.
-        // Orientation and clean-aperture cropping belong to the grid item,
-        // so tiles contribute their raw pixels.
-        let streams = try tileIDs.map { try makeStream(container: container, itemID: $0) }
-        var results = [Result<Image, Error>?](repeating: nil, count: streams.count)
-        results.withUnsafeMutableBufferPointer { buffer in
-            nonisolated(unsafe) let output = buffer
-            DispatchQueue.concurrentPerform(iterations: streams.count) { index in
-                output[index] = Result { try decodeStream(streams[index], applyOrientation: false) }
-            }
+        // Tiles are independent HEVC pictures, built and decoded on demand
+        // so that only the tiles in flight are in memory. Orientation and
+        // clean-aperture cropping belong to the grid item, so tiles
+        // contribute their raw pixels.
+        let composite = try HEIFGrid.assemble(layout, format: "HEIC") { index in
+            let stream = try makeStream(container: container, itemID: tileIDs[index])
+            return try decodeStream(stream, applyOrientation: false)
         }
-        let tiles = try results.map { try $0!.get() }
-
-        let tileWidth = tiles[0].width
-        let tileHeight = tiles[0].height
-        guard columns * tileWidth >= outputWidth, rows * tileHeight >= outputHeight else {
-            throw ImageError.invalidData(reason: "HEIC grid tiles don't cover the image")
-        }
-        guard tiles.allSatisfy({ $0.width == tileWidth && $0.height == tileHeight }) else {
-            throw ImageError.invalidData(reason: "HEIC grid tiles have inconsistent sizes")
-        }
-
-        var compositePixels = [RGBA](repeating: .black, count: outputWidth * outputHeight)
-        for (index, tile) in tiles.enumerated() {
-            let originX = (index % columns) * tileWidth
-            let originY = (index / columns) * tileHeight
-            guard originX < outputWidth, originY < outputHeight else { continue }
-            let copyWidth = min(tileWidth, outputWidth - originX)
-            for y in 0..<min(tileHeight, outputHeight - originY) {
-                let source = y * tileWidth
-                let destination = (originY + y) * outputWidth + originX
-                compositePixels[destination..<destination + copyWidth] =
-                    tile.pixels[source..<source + copyWidth]
-            }
-        }
-        let composite = Image(width: outputWidth, height: outputHeight, pixels: compositePixels)
 
         var rotation = 0
         if let irot = container.property(ofType: "irot", forItem: gridID), let first = irot.first {

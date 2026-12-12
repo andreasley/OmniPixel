@@ -15,7 +15,7 @@ On 2026-12-12 a follow-up trap audit (after Audits/SECURITY-AUDIT-2026-08-29.md)
 
 Reproducer AVIF files live in `.tmp.nobackup/trap/` (lr321w.avif, lr322_420.avif), made with the bundled `libavif/avifenc -a enable-restoration=1 -a sb-size=64`.
 
-Not addressed (non-trap amplification): HEIC grid tile fan-out with duplicate dimg references, unlimited JPEG progressive scan count, HEVC per-TU TransformBlock memory.
+Also fixed the same day: HEIF grid fan-out (shared HEIFGrid helper used by HEIC and AVIF; layout bounded by output size, first tile decoded alone, rest composited on demand). Still open (non-trap amplification): unlimited JPEG progressive scan count, HEVC per-TU TransformBlock memory.
 
-**Why:** the three open items are design changes the user has not asked for yet.
+**Why:** the two open items are design changes the user has not asked for yet.
 **How to apply:** if asked to continue hardening, start from the "Left open" and "Notes for further fuzzing" sections of the December audit document.

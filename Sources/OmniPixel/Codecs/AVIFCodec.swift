@@ -104,66 +104,22 @@ enum AVIFCodec: ImageCodec {
     /// Decodes a tiled (grid) image: the grid item declares the layout and
     /// output size; dimg references list the tiles in row-major order.
     private static func decodeGrid(container: HEIFContainer, gridID: Int) throws -> Image {
-        guard let payload = try container.itemData(for: gridID), payload.count >= 8 else {
+        guard let payload = try container.itemData(for: gridID) else {
             throw ImageError.invalidData(reason: "Corrupt AVIF grid configuration")
         }
-        let rows = Int(payload[2]) + 1
-        let columns = Int(payload[3]) + 1
-        let fieldSize = payload[1] & 1 == 1 ? 4 : 2
-        guard payload.count >= 4 + 2 * fieldSize else {
-            throw ImageError.invalidData(reason: "Corrupt AVIF grid configuration")
-        }
-        func dimension(at offset: Int) -> Int {
-            var value = 0
-            for i in 0..<fieldSize {
-                value = value << 8 | Int(payload[offset + i])
-            }
-            return value
-        }
-        let outputWidth = dimension(at: 4)
-        let outputHeight = dimension(at: 4 + fieldSize)
-        let (pixelCount, overflow) = outputWidth.multipliedReportingOverflow(by: outputHeight)
-        guard outputWidth > 0, outputHeight > 0, !overflow, pixelCount <= Image.maxPixelCount else {
-            throw ImageError.invalidData(reason: "Invalid AVIF grid dimensions")
-        }
-
+        let layout = try HEIFGrid.parseLayout(payload, format: "AVIF")
         let tileIDs = container.linkedItems(ofType: "dimg", from: gridID)
-        guard tileIDs.count == rows * columns else {
-            throw ImageError.invalidData(reason: "AVIF grid expects \(rows * columns) tiles but references \(tileIDs.count)")
+        guard tileIDs.count == layout.tileCount else {
+            throw ImageError.invalidData(reason: "AVIF grid expects \(layout.tileCount) tiles but references \(tileIDs.count)")
         }
 
-        // Tiles are independent AV1 frames; decode them concurrently.
-        let streams = try tileIDs.map { try makeStream(container: container, itemID: $0) }
-        var results = [Result<Image, Error>?](repeating: nil, count: streams.count)
-        results.withUnsafeMutableBufferPointer { buffer in
-            nonisolated(unsafe) let output = buffer
-            DispatchQueue.concurrentPerform(iterations: streams.count) { index in
-                output[index] = Result {
-                    let frame = try decodeFrame(stream: streams[index])
-                    return convertToRGB(frame: frame, stream: streams[index])
-                }
-            }
+        // Tiles are independent AV1 frames, built and decoded on demand so
+        // that only the tiles in flight are in memory.
+        return try HEIFGrid.assemble(layout, format: "AVIF") { index in
+            let stream = try makeStream(container: container, itemID: tileIDs[index])
+            let frame = try decodeFrame(stream: stream)
+            return convertToRGB(frame: frame, stream: stream)
         }
-        let tiles = try results.map { try $0!.get() }
-
-        let tileWidth = tiles[0].width
-        let tileHeight = tiles[0].height
-        guard columns * tileWidth >= outputWidth, rows * tileHeight >= outputHeight,
-              tiles.allSatisfy({ $0.width == tileWidth && $0.height == tileHeight }) else {
-            throw ImageError.invalidData(reason: "AVIF grid tiles don't cover the image")
-        }
-
-        var composite = Image(width: outputWidth, height: outputHeight)
-        for (index, tile) in tiles.enumerated() {
-            let originX = (index % columns) * tileWidth
-            let originY = (index / columns) * tileHeight
-            for y in 0..<tileHeight where originY + y < outputHeight {
-                for x in 0..<tileWidth where originX + x < outputWidth {
-                    composite[originX + x, originY + y] = tile[x, y]
-                }
-            }
-        }
-        return composite
     }
 
     /// Decodes and reconstructs the coded frame, applying the in-loop

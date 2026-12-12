@@ -34,8 +34,8 @@ that shape would have crashed any app using the decoder.
 | --- | --- | --- |
 | Traps reachable from file or document content | 4 | fixed |
 | Traps reachable from caller arguments | 2 | fixed |
-| Memory amplification | 1 | fixed |
-| Memory or CPU amplification, design-level | 3 | open, see below |
+| Memory amplification | 2 | fixed |
+| Memory or CPU amplification, design-level | 2 | open, see below |
 
 The August observation about build flags still applies: all of this is
 contained to a trap only because the package builds without `-Ounchecked`.
@@ -192,17 +192,27 @@ strip. On macOS an untouched reservation is a virtual commit; under a
 memory limit `malloc` fails and the runtime aborts. Both now share the raster
 reservation's 1 MB cap.
 
+**HEIF grids multiplied every budget by the tile count.** A `grid` item may
+declare up to 256 × 256 tiles and reference the same coded item for every
+one of them, and both the HEIC and the AVIF decoder built all 65536 tile
+streams, decoded them all, and held every tile image before checking the
+geometry. The per-item 256 MB cap and the output `maxPixelCount` did not
+compose across tiles: a few kilobytes could demand tens of gigabytes. Fixed
+in a shared `HEIFGrid` that both codecs now use. The layout is checked
+against the output size before any tile is decoded — the spec's rule that
+tiles overhang the output by less than one tile means a tile has to
+contribute at least one pixel, so a grid cannot have more columns or rows
+than the output has pixels — and the first tile is decoded alone so its size
+can be checked against the same rule before the rest run. Tiles are built
+and decoded on demand inside the concurrent loop and written straight into
+the output, so the working set is the output image plus the tiles in flight,
+and total tile area is under four times the output area.
+
 ### Left open
 
-Three findings are memory or CPU amplification whose fix is a design change
+Two findings are CPU or memory amplification whose fix is a design change
 rather than a bounds check, and were not made in this round:
 
-- **HEIC grid fan-out.** A grid item may reference the same `hvc1` item for
-  every tile, up to 256 × 256 of them, and every tile stream is materialized
-  before any decoding starts. The per-item 256 MB cap and the output
-  `maxPixelCount` do not compose across tiles. A fix would reject duplicate
-  references, build each stream inside the concurrent loop, and bound total
-  tile area to a small multiple of the output.
 - **JPEG progressive scan count.** There is no limit on the number of SOS
   segments, and a progressive AC scan can visit a component's entire block
   grid in a handful of bytes through EOB runs. Cost is roughly quadratic in
