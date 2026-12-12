@@ -175,8 +175,11 @@ struct SVGRasterizer {
         let startPixel = Int(clampedStart.rounded(.down))
         // The epsilon keeps a span ending exactly on a pixel boundary out of
         // the next pixel, but for a span narrower than the epsilon it would
-        // otherwise select the pixel before the start.
-        let endPixel = max(startPixel, Int((clampedEnd - 1e-12).rounded(.down)))
+        // otherwise select the pixel before the start. And from 16385 on the
+        // spacing between doubles exceeds the epsilon, so a span ending on
+        // the canvas edge rounds straight back to `lastColumn + 1`; the
+        // upper clamp keeps that inside the row.
+        let endPixel = min(lastColumn, max(startPixel, Int((clampedEnd - 1e-12).rounded(.down))))
 
         if startPixel == endPixel {
             coverage[startPixel - firstColumn] += clampedEnd - clampedStart

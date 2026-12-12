@@ -41,7 +41,10 @@ struct AV1OBU {
             } else {
                 size = data.count - offset
             }
-            guard size >= 0, offset + size <= data.count else {
+            // Compared as a difference: `size` can be as large as the LEB128
+            // reader allows, so `offset + size` could overflow before a
+            // comparison looked at it.
+            guard size >= 0, size <= data.count - offset else {
                 throw ImageError.invalidData(reason: "AV1 OBU exceeds its data")
             }
             units.append(AV1OBU(type: type, payload: Array(data[offset..<offset + size])))
@@ -53,8 +56,10 @@ struct AV1OBU {
     private static func readLEB128(_ data: [UInt8], at start: Int) throws -> (value: Int, next: Int) {
         var value = 0
         var offset = start
-        for shift in stride(from: 0, to: 64, by: 7) {
-            guard offset < data.count, shift <= 56 else {
+        // The spec allows at most eight bytes (56 value bits), which also
+        // keeps the result far enough from Int.max for callers to add to it.
+        for shift in stride(from: 0, to: 56, by: 7) {
+            guard offset < data.count else {
                 throw ImageError.invalidData(reason: "Invalid AV1 LEB128 value")
             }
             let byte = data[offset]

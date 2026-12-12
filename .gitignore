@@ -12,3 +12,6 @@ DerivedData/
 libavif
 /Samples
 /.fuzz
+
+# Scratch files that are not worth keeping
+.tmp.nobackup/

@@ -11,15 +11,18 @@ public struct Image: Hashable, Sendable {
     /// Creates an image filled with a single color.
     public init(width: Int, height: Int, fill: RGBA = .transparent) {
         precondition(width > 0 && height > 0, "Image dimensions must be positive")
+        let (count, overflow) = width.multipliedReportingOverflow(by: height)
+        precondition(!overflow, "Image dimensions overflow")
         self.width = width
         self.height = height
-        self.pixels = [RGBA](repeating: fill, count: width * height)
+        self.pixels = [RGBA](repeating: fill, count: count)
     }
 
     /// Creates an image from row-major pixel data.
     public init(width: Int, height: Int, pixels: [RGBA]) {
         precondition(width > 0 && height > 0, "Image dimensions must be positive")
-        precondition(pixels.count == width * height, "Pixel count must equal width × height")
+        let (count, overflow) = width.multipliedReportingOverflow(by: height)
+        precondition(!overflow && pixels.count == count, "Pixel count must equal width × height")
         self.width = width
         self.height = height
         self.pixels = pixels

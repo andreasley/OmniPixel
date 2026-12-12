@@ -9,7 +9,8 @@ public enum ScalingMethod: Sendable {
 extension Image {
     /// Returns a copy of the image resized to the given dimensions.
     public func resized(toWidth newWidth: Int, height newHeight: Int, method: ScalingMethod = .bilinear) throws -> Image {
-        guard newWidth > 0, newHeight > 0 else {
+        let (pixelCount, overflow) = newWidth.multipliedReportingOverflow(by: newHeight)
+        guard newWidth > 0, newHeight > 0, !overflow, pixelCount <= Image.maxPixelCount else {
             throw ImageError.invalidDimensions
         }
         if newWidth == width && newHeight == height {
@@ -44,9 +45,18 @@ extension Image {
         guard factor > 0, factor.isFinite else {
             throw ImageError.invalidDimensions
         }
+        // `Int(_:)` traps beyond Int's range, so the bound is checked while
+        // the sizes are still floating point. `resized` applies the pixel
+        // budget to the product.
+        let scaledWidth = (Double(width) * factor).rounded()
+        let scaledHeight = (Double(height) * factor).rounded()
+        let limit = Double(Image.maxPixelCount)
+        guard scaledWidth <= limit, scaledHeight <= limit else {
+            throw ImageError.invalidDimensions
+        }
         return try resized(
-            toWidth: max(1, Int((Double(width) * factor).rounded())),
-            height: max(1, Int((Double(height) * factor).rounded())),
+            toWidth: max(1, Int(scaledWidth)),
+            height: max(1, Int(scaledHeight)),
             method: method
         )
     }

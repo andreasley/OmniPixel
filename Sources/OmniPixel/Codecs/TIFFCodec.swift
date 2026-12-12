@@ -324,7 +324,9 @@ enum TIFFCodec: ImageCodec {
     /// PackBits run-length decompression.
     private static func unpackBits(_ input: [UInt8], expectedCount: Int) throws -> [UInt8] {
         var output: [UInt8] = []
-        output.reserveCapacity(expectedCount)
+        // Bounded like the raster reservation: `expectedCount` comes from
+        // header fields and can be 2 GB before the first strip byte is read.
+        output.reserveCapacity(min(expectedCount, 1 << 20))
         var i = 0
         while i < input.count, output.count < expectedCount {
             let control = Int(Int8(bitPattern: input[i]))
@@ -416,7 +418,8 @@ private enum TIFFLZW {
         resetTable()
 
         var output: [UInt8] = []
-        output.reserveCapacity(expectedCount)
+        // Bounded like the raster reservation; see unpackBits.
+        output.reserveCapacity(min(expectedCount, 1 << 20))
         var previous: [UInt8]?
 
         while output.count < expectedCount {

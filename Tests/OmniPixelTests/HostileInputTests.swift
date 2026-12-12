@@ -2,9 +2,9 @@ import Foundation
 import Testing
 @testable import OmniPixel
 
-/// Regression tests for the inputs found in the unsafe-code audit (see
-/// Documentation/SECURITY-AUDIT-2026-08-29.md). Each used to trap, exhaust the
-/// stack, or run effectively forever. The contract most of them check is
+/// Regression tests for the inputs found in the security audits (see
+/// Audits/SECURITY-AUDIT-2026-08-29.md and Audits/SECURITY-AUDIT-2026-12-12.md).
+/// Each used to trap, exhaust the stack, or run effectively forever. The contract most of them check is
 /// deliberately weak — return an image or throw, but do not take the process
 /// down — because for hostile input that is the whole requirement. Where a
 /// specific rejection or a specific bound is the point, the test says so.
@@ -334,5 +334,125 @@ import Testing
                 }
             }
         }
+    }
+
+    // MARK: AV1 — OBU framing
+
+    /// The LEB128 reader used to accept a ninth byte, so an OBU size could
+    /// reach Int.max and `offset + size` overflowed before the range check
+    /// compared it with the data. The spec's limit is eight bytes, and the
+    /// comparison is now a subtraction that cannot overflow.
+    @Test func av1OversizedOBULengthsAreRejected() {
+        let nineByteSize: [UInt8] = [0x0A, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F]
+        #expect(throws: ImageError.self) { try AV1OBU.split(nineByteSize) }
+        let eightByteSize: [UInt8] = [0x0A, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F]
+        #expect(throws: ImageError.self) { try AV1OBU.split(eightByteSize) }
+        // A size field that fits is still honoured.
+        let units = try? AV1OBU.split([0x0A, 0x02, 0xAB, 0xCD])
+        #expect(units?.count == 1)
+        #expect(units?.first?.payload == [0xAB, 0xCD])
+    }
+
+    #if os(macOS)
+    /// The restoration-unit count rounds a plane's remainder into the last
+    /// unit, so the last superblock can start beyond it. The spec writes the
+    /// unit loop C-style, where that is a no-op; as a Swift range it trapped.
+    /// 256-sample units on 64-sample superblocks reach it with a side of
+    /// 321 (4:4:4) or, through the half-size chroma units, 322 (4:2:0) —
+    /// ordinary encoder output, which is why this uses the real encoder.
+    @Test(arguments: [(321, 512, "444"), (512, 322, "420")])
+    func av1RestorationUnitsBeyondTheLastUnitAreSkipped(width: Int, height: Int, format: String) throws {
+        guard let encoder = Self.bundledEncoderPath() else { return }
+
+        // Noise keeps the encoder from turning restoration off.
+        var source = Image(width: width, height: height)
+        var state: UInt32 = 0x9E37_79B9
+        for y in 0..<height {
+            for x in 0..<width {
+                state = state &* 1_664_525 &+ 1_013_904_223
+                source[x, y] = RGBA(red: UInt8(state >> 24), green: UInt8(state >> 16 & 0xFF),
+                                    blue: UInt8(state >> 8 & 0xFF))
+            }
+        }
+        let directory = FileManager.default.temporaryDirectory
+        let pngURL = directory.appendingPathComponent("OmniPixel-restoration-\(width)x\(height).png")
+        let outputURL = directory.appendingPathComponent("OmniPixel-restoration-\(width)x\(height).avif")
+        try source.encoded(as: .png).write(to: pngURL)
+        try? FileManager.default.removeItem(at: outputURL)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: encoder)
+        process.arguments = ["-s", "4", "-y", format, "-a", "enable-restoration=1", "-a", "sb-size=64",
+                             pngURL.path, outputURL.path]
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        try process.run()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+
+        let image = try Image(data: Data(contentsOf: outputURL))
+        #expect(image.width == width)
+        #expect(image.height == height)
+    }
+
+    private static func bundledEncoderPath() -> String? {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let path = root.appendingPathComponent("libavif/avifenc").path
+        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+    }
+    #endif
+
+    // MARK: SVG — wide canvases and the vector scene
+
+    /// From 16385 on, the spacing between doubles exceeds the epsilon the
+    /// span accumulator subtracts, so a fill reaching the right edge used to
+    /// index one past the coverage row. The shipped intrinsic side limit of
+    /// 16384 was safe by exactly one pixel; a requested width is not limited.
+    @Test func wideCanvasesFillTheirLastColumn() throws {
+        let document = svg(#"<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="1"><rect width="20000" height="1"/></svg>"#)
+        let image = try Image(svgData: document, width: 20000, height: 1)
+        #expect(image.width == 20000)
+        #expect(image[19_999, 0].alpha == 255)
+        #expect(image[0, 0].alpha == 255)
+    }
+
+    /// `SVGVectorScene` does not go through the raster size clamp, and its
+    /// finite check let a width like 1e30 reach `Int(_:)`.
+    @Test(arguments: [
+        #"<svg xmlns="http://www.w3.org/2000/svg" width="1e30" height="1"/>"#,
+        #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1e300 1"/>"#,
+        #"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1e308"/>"#,
+    ])
+    func vectorSceneSurvivesHugeIntrinsicSizes(_ document: String) {
+        do {
+            _ = try SVGVectorScene(data: svg(document))
+        } catch is ImageError {
+            // Rejection is fine; a trap is not.
+        } catch {
+            Issue.record("unexpected error type: \(error)")
+        }
+    }
+
+    /// `max(.nan, 1)` is NaN, so the documented clamp did not clamp NaN.
+    @Test func vectorSceneClampsANaNPrecision() throws {
+        let document = svg(#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#)
+        let scene = try SVGVectorScene(data: document, precision: .nan)
+        #expect(scene.width == 10)
+        #expect(!scene.elements.isEmpty)
+    }
+
+    // MARK: Operations
+
+    /// Caller-supplied sizes used to reach `Int(_:)` and `width * height`
+    /// unchecked; both now fail as `invalidDimensions` instead of trapping.
+    @Test func scalingRejectsSizesBeyondTheBudget() throws {
+        let image = Image(width: 1, height: 1)
+        #expect(throws: ImageError.self) { try image.scaled(by: 1e30) }
+        #expect(throws: ImageError.self) { try image.resized(toWidth: Int.max, height: 2) }
+        #expect(throws: ImageError.self) { try image.resized(toWidth: 1 << 20, height: 1 << 20) }
+        #expect(try image.scaled(by: 3).width == 3)
+        #expect(try image.resized(toWidth: 2, height: 5).height == 5)
     }
 }

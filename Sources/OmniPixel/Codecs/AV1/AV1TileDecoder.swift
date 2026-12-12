@@ -301,6 +301,14 @@ final class AV1TileDecoder {
             let unitRowEnd = min(unitRows, ((r + sbSize4) * rowScale + unitSize - 1) / unitSize)
             let unitColStart = (c * colScale + unitSize - 1) / unitSize
             let unitColEnd = min(unitCols, ((c + sbSize4) * colScale + unitSize - 1) / unitSize)
+            // The unit count rounds the plane's remainder into the last unit,
+            // so the last superblock can start beyond it: with 256-sample
+            // units on 64-sample superblocks a 321-sample plane has one unit
+            // but its last superblock begins at unit index 2. The spec's
+            // C-style loop simply does nothing then; a Swift range would trap.
+            guard unitRowStart < unitRowEnd, unitColStart < unitColEnd else {
+                continue
+            }
             for unitRow in unitRowStart..<unitRowEnd {
                 for unitCol in unitColStart..<unitColEnd {
                     readLoopRestorationUnit(plane: plane, frameType: frameType, row: unitRow, column: unitCol)

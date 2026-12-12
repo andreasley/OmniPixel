@@ -77,9 +77,14 @@ public struct SVGVectorScene: Sendable {
         // The scene builder flattens curves at a tolerance derived from the device
         // size, so building at a multiple of the intrinsic size and scaling the
         // coordinates back down yields sub-pixel-accurate curves.
-        let scale = min(max(precision, 1), 16)
-        let deviceWidth = max(1, Int((intrinsic.width * scale).rounded()))
-        let deviceHeight = max(1, Int((intrinsic.height * scale).rounded()))
+        // `max(NaN, 1)` is NaN, so a NaN precision has to be caught by name.
+        let scale = precision.isNaN ? 4 : min(max(precision, 1), 16)
+        // The device size only sets the flattening tolerance, so it can be
+        // clamped freely; `Int(_:)` would trap on a width like 1e30, which
+        // the finite check above lets through.
+        let sideLimit = Double(Image.maxPixelCount)
+        let deviceWidth = max(1, Int(min((intrinsic.width * scale).rounded(), sideLimit)))
+        let deviceHeight = max(1, Int(min((intrinsic.height * scale).rounded(), sideLimit)))
         let scaleX = Double(deviceWidth) / intrinsic.width
         let scaleY = Double(deviceHeight) / intrinsic.height
 
