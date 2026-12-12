@@ -249,9 +249,20 @@ What this round found, the fuzzer had not, and the reasons are instructive:
 1. **Conformant inputs.** The restoration bug needs a valid stream of a
    particular size with a particular encoder choice. Mutation of a small
    corpus never changes a frame's dimensions and its restoration unit size
-   coherently. A corpus built by sweeping the encoder across sizes — every
-   side from 300 to 400, both subsamplings, restoration on — would have
-   caught it, and is cheap to generate with the bundled binary.
+   coherently. A corpus built by sweeping the encoder across sizes would
+   have caught it, and is cheap to generate with the bundled binary. *Done
+   the same day:* `GeometrySweep` in `Tests/OmniPixelFuzzTests` encodes one
+   side across every block and restoration-unit boundary from 1 to 513, in
+   4:2:0, 4:2:2, 4:4:4 and monochrome with both superblock sizes for AVIF
+   and in 4:2:0 for HEIC, and checks each decode against `avifdec` or
+   ImageIO at 40 dB. The first run, 324 files, found no crash and no
+   disagreement with the references once the test's own content was made
+   size-independent. (A first version spanned a full-range gradient across
+   the image, so a 3-pixel-wide file carried a chroma edge that nearest and
+   bilinear upsampling reconstruct differently; those were test artifacts,
+   not decoder findings, but worth noting for anyone comparing decoders:
+   this library's AVIF path upsamples chroma with nearest sampling, its HEIC
+   path bilinearly.)
 2. **Specific byte patterns in length fields.** Eight `0xFF` bytes in a row
    at one exact position is an improbable mutation. A length-field-aware
    mutator that substitutes maximal LEB128/`ue(v)`/32-bit values where it

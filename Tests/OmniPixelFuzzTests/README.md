@@ -3,7 +3,7 @@
 Hostile and exhaustive input testing, kept apart from `OmniPixelTests` so the
 everyday suite stays quick.
 
-Two kinds of test live here, and they answer different questions:
+Three kinds of test live here, and they answer different questions:
 
 - **`PNGConformance`** — does the decoder read the format *correctly*? Every
   colour type paired with every bit depth the spec allows it, all five row
@@ -20,6 +20,19 @@ Two kinds of test live here, and they answer different questions:
   than a failed expectation. That matters because much of the decoding hot path
   works through raw pointers, where the compiler cannot check the arithmetic.
   Skipped by default.
+
+- **`GeometrySweep`** — does the decoder survive, and agree with a reference
+  on, *conformant* streams of awkward sizes? Mutation never changes a frame's
+  dimensions and its coding parameters coherently, so a bug that needs a
+  particular geometry — the one found in the December 2026 audit needed a
+  321-sample plane with 256-sample restoration units — only shows up with
+  real encoder output of that shape. One side is swept across the 4/8/16/64/
+  128-sample block boundaries and the 64/128/256-sample restoration units,
+  in every chroma format the encoders offer. AVIF comes from the bundled
+  `libavif/avifenc` and is compared with `avifdec`; HEIC comes from ImageIO
+  and is compared with ImageIO's decode. A few hundred encodes take over a
+  minute, so it is skipped by default like the fuzz suites; it skips silently
+  where an encoder is unavailable.
 
 The input generators, the mutations, the corpus and the on-disk case records
 live in the `OmniPixelFuzzing` module (`Sources/OmniPixelFuzzing`), shared with
@@ -38,6 +51,7 @@ and corrupt what is inside it — split into one shard per core.
 
 ```sh
 swift test --filter Fuzz                        # a few seconds per case
+swift test --filter GeometrySweep               # the encoder geometry sweep, about a minute
 OMNIPIXEL_FUZZ_ITERATIONS=200000 swift test --filter Fuzz    # a longer session
 swift run -c release OmniPixelFuzzer --hours 6               # a long one
 ```

@@ -27,9 +27,15 @@ enum FuzzGate {
         if let flag = environment["OMNIPIXEL_FUZZ"], flag != "0", !flag.isEmpty {
             return true
         }
-        // SwiftPM forwards `--filter` to the test runner, so the selection is
-        // visible here. Matching the value rather than the whole argument list
-        // matters: this bundle's own path also contains "Fuzz".
+        return filterMentions("fuzz")
+    }()
+
+    /// Whether a `--filter` value names the given word (case-insensitively).
+    ///
+    /// SwiftPM forwards `--filter` to the test runner, so the selection is
+    /// visible here. Matching the value rather than the whole argument list
+    /// matters: this bundle's own path also contains "Fuzz".
+    static func filterMentions(_ word: String) -> Bool {
         var arguments = ProcessInfo.processInfo.arguments.makeIterator()
         while let argument = arguments.next() {
             let value: String?
@@ -40,12 +46,12 @@ enum FuzzGate {
             } else {
                 value = nil
             }
-            if let value, value.range(of: "fuzz", options: .caseInsensitive) != nil {
+            if let value, value.range(of: word, options: .caseInsensitive) != nil {
                 return true
             }
         }
         return false
-    }()
+    }
 
     static let skipReason = """
         Randomized suites are off by default. Run `swift test --filter Fuzz`, or \
